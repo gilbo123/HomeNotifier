@@ -13,7 +13,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import __version__, briefing, presence, speaker
+from . import __version__, briefing, byd, presence, speaker
 from .config import settings
 from .timeutil import in_quiet_hours
 
@@ -49,13 +49,17 @@ async def handle_arrival(force: bool = False, delay: int | None = None) -> None:
         try:
             result = await briefing.announce()
             _last_announced = time.monotonic()
-            log.info("Announced (llm=%s): %s", result.used_llm, result.message)
+            if result.should_notify:
+                log.info("Announced: %s", result.message)
         except Exception:
             log.exception("Arrival announcement failed")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    settings.validate()
+    await byd.verify()
+
     if not settings.auth_token:
         log.warning("HN_AUTH_TOKEN is not set - endpoints are UNAUTHENTICATED")
     log.info("Audio will be served from %s/audio/", settings.public_base_url)
@@ -116,13 +120,12 @@ async def preview() -> dict:
     """Build the briefing text without speaking it - handy for testing."""
     b = await briefing.build_briefing()
     return {
+        "should_notify": b.should_notify,
         "message": b.message,
-        "greeting": b.greeting,
         "battery_percent": b.battery_percent,
-        "weather": b.weather,
-        "calendar": b.calendar,
-        "events": b.events,
-        "used_llm": b.used_llm,
+        "low_battery": b.low_battery,
+        "weather_favourable": b.weather_favourable,
+        "weather": b.weather_summary,
     }
 
 

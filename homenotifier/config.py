@@ -16,28 +16,53 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(PROJECT_ROOT / ".env", override=False)
 
 
+def _strip_shell_value(raw: str) -> str:
+    raw = raw.strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in {"'", '"'}:
+        return raw[1:-1]
+    # Strip trailing inline comments for unquoted values (e.g. FOO=bar # comment)
+    if " #" in raw:
+        raw = raw.split(" #", 1)[0].rstrip()
+    return raw.strip("'\"")
+
+
 def _load_bashrc_env() -> None:
-    """If BYD credentials aren't already set, check ~/.bashrc, ~/.zshrc, and /home/server/.bashrc."""
+    """Populate unset/blank BYD_* variables from common shell profile files."""
     candidates = [
         Path.home() / ".bashrc",
+        Path.home() / ".bash_profile",
+        Path.home() / ".profile",
         Path.home() / ".zshrc",
+        Path.home() / ".zprofile",
         Path("/home/server/.bashrc"),
+        Path("/home/server/.profile"),
+        Path("/home/pi/.bashrc"),
     ]
     for candidate in candidates:
         if candidate.is_file():
             try:
                 for line in candidate.read_text(errors="ignore").splitlines():
                     line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
                     if line.startswith("export "):
                         line = line[7:].strip()
-                    if "=" in line and not line.startswith("#"):
+                    if "=" in line:
                         key, val = line.split("=", 1)
                         key = key.strip()
-                        val = val.strip().strip("'\"")
-                        if key.startswith("BYD_") and key not in os.environ:
+                        val = _strip_shell_value(val)
+                        # Treat blank .env entries (e.g. BYD_USERNAME=) as unset so
+                        # credentials exported in ~/.bashrc are never shadowed.
+                        if key.startswith("BYD_") and val and not os.environ.get(key, "").strip():
                             os.environ[key] = val
             except Exception:
                 pass
+
+    # Remove empty BYD_* environment variables so pybyd's BydConfig.from_env()
+    # never overrides its defaults with empty strings from EnvironmentFile=.env.
+    for key in list(os.environ):
+        if key.startswith("BYD_") and not os.environ[key].strip():
+            del os.environ[key]
 
 
 _load_bashrc_env()
@@ -159,14 +184,34 @@ class Settings:
     )
     byd_country_code: str = field(default_factory=lambda: _str("BYD_COUNTRY_CODE", "AU"))
     byd_vin: str = field(default_factory=lambda: _str("BYD_VIN"))
+    byd_low_battery_percent: float = field(
+        default_factory=lambda: float(_str("BYD_LOW_BATTERY_PERCENT") or 50.0)
+    )
 
     def __post_init__(self) -> None:
         self.public_base_url = self._normalise_base_url(self.public_base_url)
         self.audio_dir.mkdir(parents=True, exist_ok=True)
-        if self.byd_base_url and "BYD_BASE_URL" not in os.environ:
+        if self.byd_base_url and not os.environ.get("BYD_BASE_URL"):
             os.environ["BYD_BASE_URL"] = self.byd_base_url
-        if self.byd_country_code and "BYD_COUNTRY_CODE" not in os.environ:
+        if self.byd_country_code and not os.environ.get("BYD_COUNTRY_CODE"):
             os.environ["BYD_COUNTRY_CODE"] = self.byd_country_code
+
+    def validate(self) -> None:
+        """Fail fast if required configuration is missing."""
+        missing: list[str] = []
+        if not self.byd_username:
+            missing.append("BYD_USERNAME")
+        if not self.byd_password:
+            missing.append("BYD_PASSWORD")
+        if self.latitude is None:
+            missing.append("WEATHER_LATITUDE")
+        if self.longitude is None:
+            missing.append("WEATHER_LONGITUDE")
+        if missing:
+            raise RuntimeError(
+                f"Missing required configuration: {', '.join(missing)}. "
+                "Set them in .env or export BYD_* in ~/.bashrc."
+            )
 
     def _normalise_base_url(self, url: str) -> str:
         """Accept '192.168.1.5', '192.168.1.5:8765' or a full URL; always return scheme://host:port."""

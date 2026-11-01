@@ -1,4 +1,4 @@
-"""Assemble greeting + BYD battery + weather + calendar into a spoken arrival briefing."""
+"""Exception-based arrival notifications: speak only on low BYD battery or unfavourable weather."""
 
 from __future__ import annotations
 
@@ -6,10 +6,9 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 
-from . import byd, calendar_client, llm, speaker, weather
+from . import byd, speaker, weather
 from .config import settings
 from .speaker import Pause, Script
-from .timeutil import now
 
 log = logging.getLogger(__name__)
 
@@ -17,150 +16,87 @@ log = logging.getLogger(__name__)
 @dataclass
 class Briefing:
     greeting: str
-    battery_percent: float | None = None
-    weather: str = ""  # spoken weather section ("" = skip)
-    calendar: str = ""  # spoken calendar section ("" = skip)
-    events: list[str] = field(default_factory=list)
-    used_llm: bool = False
+    battery_percent: float
+    low_battery: bool
+    weather_favourable: bool
+    weather_parts: list[str] = field(default_factory=list)
+
+    @property
+    def should_notify(self) -> bool:
+        """Notify only by exception: BYD battery < threshold or weather is unfavourable."""
+        return self.low_battery or not self.weather_favourable
+
+    @property
+    def weather_summary(self) -> str:
+        return " ".join(self.weather_parts)
 
     def script(self) -> Script:
-        """Construct the arrival script with the requested pause cadence:
-        
-        "Welcome home Gilbert!" [2 x pause]
-        "Lord of the manor." [4 x pause]
-        "King of the castle" [4 x pause]
-        "Battery:" [pause] "BYD battery percentage is: {percent}" [2 x pause]
-        (if not sunny and clear): "Weather:" [pause] "The weather ...." [2 x pause]
-        "Calendar:" [pause] "Your next..."
-        """
-        p1 = Pause(settings.tts_heading_pause_ms)
-        p2 = Pause(settings.tts_heading_pause_ms * 2)
-        p4 = Pause(settings.tts_heading_pause_ms * 4)
+        """Build the spoken script with generous pauses, or empty if no exception applies."""
+        if not self.should_notify:
+            return []
+
+        heading_pause = Pause(int(settings.tts_heading_pause_ms * 1.5))
+        sentence_pause = Pause(settings.tts_section_pause_ms)
+        section_pause = Pause(int(settings.tts_section_pause_ms * 1.5))
 
         script: Script = [
-            f"Welcome home {settings.owner_name}!",
-            p2,
-            "Lord of the manor.",
-            p4,
-            "King of the castle.",
-            p4,
+            self.greeting,
+            section_pause,
         ]
 
-        if self.battery_percent is not None:
+        if self.low_battery:
             script += [
-                "Battery:",
-                p1,
-                f"BYD battery percentage is: {round(self.battery_percent)} percent",
-                p2,
+                "Battery.",
+                heading_pause,
+                f"BYD battery is at {round(self.battery_percent)} percent.",
             ]
+            if not self.weather_favourable:
+                script.append(section_pause)
 
-        if self.weather:
-            script += [
-                "Weather:",
-                p1,
-                self.weather,
-                p2,
-            ]
-
-        if self.calendar:
-            script += [
-                "Calendar:",
-                p1,
-                self.calendar,
-            ]
+        if not self.weather_favourable:
+            script += ["Weather.", heading_pause]
+            for idx, part in enumerate(self.weather_parts):
+                if idx > 0:
+                    script.append(sentence_pause)
+                script.append(part)
 
         return script
 
     @property
     def message(self) -> str:
-        """Readable text version of the script (pauses shown as ' ... ')."""
+        """Readable text version of the script (pauses shown as ' ... '). Empty if silent."""
         return " ".join("..." if isinstance(i, Pause) else i for i in self.script())
 
 
-def _time_of_day() -> str:
-    hour = now().hour
-    if hour < 12:
-        return "morning"
-    if hour < 17:
-        return "afternoon"
-    return "evening"
-
-
-def _template_calendar(events: list[str]) -> str:
-    if not events:
-        return "Your calendar is clear."
-    if len(events) == 1:
-        return f"Your next event is {events[0]}."
-    return f"Your next event is {events[0]}. " + " ".join(f"Then {e}." for e in events[1:])
-
-
 async def build_briefing() -> Briefing:
-    today = now().date()
-
-    battery_task = byd.get_battery_percentage()
-    weather_task = weather.get_weather()
-    events_task = asyncio.to_thread(calendar_client.get_upcoming_events)
-    battery_res, weather_res, events_res = await asyncio.gather(
-        battery_task, weather_task, events_task, return_exceptions=True
+    """Fetch BYD battery and weather concurrently; fail fast if either fails."""
+    battery_percent, weather_res = await asyncio.gather(
+        byd.get_battery_percentage(),
+        weather.get_weather(),
     )
 
-    if isinstance(battery_res, Exception) or battery_res is None:
-        if isinstance(battery_res, Exception):
-            log.warning("BYD battery unavailable: %s", battery_res)
-        battery_percent = None
-    else:
-        battery_percent = float(battery_res)
-
-    weather_spoken = ""
-    weather_facts = None
-    if isinstance(weather_res, Exception):
-        log.warning("Weather unavailable: %s", weather_res)
-    else:
-        weather_facts = weather_res.spoken()
-        # Only announce weather if not sunny and clear
-        if not weather_res.is_sunny_and_clear:
-            weather_spoken = weather_facts
-        else:
-            log.info("Weather is sunny and clear; omitting weather section")
-
-    if isinstance(events_res, Exception):
-        log.warning("Calendar unavailable: %s", events_res)
-        events: list[str] | None = None
-        calendar_spoken = ""
-    else:
-        events = [e.spoken(today) for e in events_res]
-        calendar_spoken = _template_calendar(events)
-
-    # Optional LLM refinement for weather and calendar phrasing
-    used_llm = False
-    if weather_spoken or calendar_spoken:
-        prompt = llm.build_prompt(
-            settings.owner_name,
-            _time_of_day(),
-            weather_facts if weather_spoken else "unavailable",
-            events if calendar_spoken else None,
-        )
-        try:
-            sections = await llm.generate_sections(prompt)
-            if weather_spoken and sections.get("weather"):
-                weather_spoken = sections["weather"]
-            if calendar_spoken and sections.get("calendar"):
-                calendar_spoken = sections["calendar"]
-            used_llm = True
-        except Exception as exc:  # noqa: BLE001 - keep template phrasing
-            log.warning("LLM failed (%s); using template message", exc)
+    low_battery = battery_percent < settings.byd_low_battery_percent
+    weather_favourable = weather_res.is_favourable
 
     return Briefing(
-        greeting=f"Welcome home {settings.owner_name}!",
+        greeting=f"Welcome home, {settings.owner_name}.",
         battery_percent=battery_percent,
-        weather=weather_spoken,
-        calendar=calendar_spoken,
-        events=events or [],
-        used_llm=used_llm,
+        low_battery=low_battery,
+        weather_favourable=weather_favourable,
+        weather_parts=weather_res.spoken_parts(),
     )
 
 
 async def announce() -> Briefing:
-    briefing = await build_briefing()
-    await asyncio.to_thread(speaker.speak, briefing.script())
-    return briefing
+    """Build briefing and speak only if at least one exception condition applies."""
+    b = await build_briefing()
+    if not b.should_notify:
+        log.info(
+            "No notification needed (BYD battery=%.0f%% >= %.0f%%, weather favourable=True)",
+            b.battery_percent,
+            settings.byd_low_battery_percent,
+        )
+        return b
+
+    await asyncio.to_thread(speaker.speak, b.script())
+    return b

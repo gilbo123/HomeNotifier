@@ -196,7 +196,7 @@ def synthesize(script: Script | str) -> Path:
     """Render a script (or plain text) to an audio file in the cache and return its path."""
     if isinstance(script, str):
         script = [script]
-    script = [Pause(settings.tts_leading_silence_ms), *script]
+    script = [Pause(settings.tts_leading_silence_ms), *script, Pause(500)]
     stem = f"{int(time.time())}-{uuid.uuid4().hex[:8]}"
 
     if settings.tts_engine == "piper":

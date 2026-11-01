@@ -12,6 +12,7 @@ def main() -> None:
         level=settings.log_level.upper(),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    settings.validate()
     uvicorn.run(
         "homenotifier.server:app",
         host=settings.host,

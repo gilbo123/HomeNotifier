@@ -1,56 +1,94 @@
-"""Fetch BYD vehicle telemetry (battery percentage)."""
+"""Fetch BYD vehicle telemetry (battery percentage) with fail-fast error handling."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import os
+
+from pybyd import BydClient, BydConfig
+from pybyd.models.realtime import VehicleRealtimeData
 
 from .config import settings
 
 log = logging.getLogger(__name__)
 
+_cached_vin: str | None = None
 
-async def get_battery_percentage() -> float | None:
-    """Fetch the battery percentage for the BYD vehicle.
 
-    Returns None if pybyd is not installed, credentials are not set,
-    or the request fails.
-    """
-    try:
-        from pybyd import BydClient, BydConfig
-    except ImportError:
-        log.warning("pybyd is not installed; run: pip install pybyd")
-        return None
+def _build_config() -> BydConfig:
+    if not settings.byd_username or not settings.byd_password:
+        raise RuntimeError(
+            "BYD_USERNAME and BYD_PASSWORD must be configured (in .env or ~/.bashrc)"
+        )
+    return BydConfig.from_env(
+        username=settings.byd_username,
+        password=settings.byd_password,
+        base_url=settings.byd_base_url,
+        country_code=settings.byd_country_code,
+    )
 
-    if not os.environ.get("BYD_USERNAME") or not os.environ.get("BYD_PASSWORD"):
-        log.info("BYD credentials not configured; skipping battery check")
-        return None
 
-    try:
-        if "BYD_COUNTRY_CODE" not in os.environ and settings.byd_country_code:
-            os.environ["BYD_COUNTRY_CODE"] = settings.byd_country_code
-        if "BYD_BASE_URL" not in os.environ and settings.byd_base_url:
-            os.environ["BYD_BASE_URL"] = settings.byd_base_url
+async def _resolve_vin(client: BydClient) -> str:
+    global _cached_vin
+    if settings.byd_vin:
+        return settings.byd_vin
+    if _cached_vin:
+        return _cached_vin
 
-        config = BydConfig.from_env()
-        async with BydClient(config) as client:
+    vehicles = await asyncio.wait_for(client.get_vehicles(), timeout=20)
+    if not vehicles:
+        raise RuntimeError("No BYD vehicles found on account")
+    _cached_vin = vehicles[0].vin
+    return _cached_vin
+
+
+async def verify() -> str:
+    """Fail-fast startup check: authenticate with BYD cloud and verify vehicle access."""
+    global _cached_vin
+    config = _build_config()
+    async with BydClient(config) as client:
+        vehicles = await asyncio.wait_for(client.get_vehicles(), timeout=20)
+        if not vehicles:
+            raise RuntimeError("No BYD vehicles found on account")
+        if settings.byd_vin:
+            matching = [v for v in vehicles if v.vin == settings.byd_vin]
+            if not matching:
+                available = ", ".join(v.vin for v in vehicles)
+                raise RuntimeError(
+                    f"Configured BYD_VIN {settings.byd_vin!r} not found on account "
+                    f"(available: {available})"
+                )
             vin = settings.byd_vin
-            if not vin:
-                vehicles = await asyncio.wait_for(client.get_vehicles(), timeout=15)
-                if not vehicles:
-                    log.warning("No BYD vehicles found on account")
-                    return None
-                vin = vehicles[0].vin
+        else:
+            vin = vehicles[0].vin
 
-            realtime = await asyncio.wait_for(client.get_vehicle_realtime(vin), timeout=25)
-            if realtime.elec_percent is not None:
-                percent = float(realtime.elec_percent)
-                log.info("BYD battery percentage: %s%% (VIN: %s)", percent, vin)
-                return percent
+        _cached_vin = vin
+        log.info("BYD verified (VIN: %s)", vin)
+        return vin
 
-            log.warning("BYD realtime data did not contain elec_percent")
-            return None
-    except Exception as exc:
-        log.warning("Failed to fetch BYD battery (%s)", exc)
-        return None
+
+async def get_battery_percentage() -> float:
+    """Fetch the live battery percentage for the BYD vehicle. Raises on any failure."""
+    config = _build_config()
+    async with BydClient(config) as client:
+        vin = await _resolve_vin(client)
+        realtime = await asyncio.wait_for(client.get_vehicle_realtime(vin), timeout=45)
+
+        if not VehicleRealtimeData.is_ready_raw(realtime.raw):
+            raise RuntimeError(
+                f"BYD realtime telemetry not ready for VIN {vin} (vehicle offline or timed out)"
+            )
+
+        percent = (
+            realtime.elec_percent
+            if realtime.elec_percent is not None
+            else realtime.power_battery
+        )
+        if percent is None:
+            raise RuntimeError(
+                f"BYD realtime data did not contain battery percentage for VIN {vin}"
+            )
+
+        value = float(percent)
+        log.info("BYD battery percentage: %.0f%% (VIN: %s)", value, vin)
+        return value

@@ -2,7 +2,7 @@
 Description=HomeNotifier - spoken arrival briefings
 Documentation=https://github.com/gilbo123/HomeNotifier
 Wants=network-online.target
-After=network-online.target ollama.service
+After=network-online.target
 
 [Service]
 Type=simple

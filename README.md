@@ -1,34 +1,29 @@
 # HomeNotifier
 
 A small server for a Raspberry Pi 5 that notices when you get home and has your
-Google Nest / Home speaker give you a short spoken briefing:
+Google Nest / Home speaker notify you **by exception only** — speaking if your
+BYD battery is below 50% or the weather is unfavourable, and staying silent
+otherwise:
 
-> "Welcome home Gilbert!" *(pause)*
-> "Lord of the manor." *(pause)*
-> "King of the castle" *(pause)*
-> "Battery: BYD battery percentage is: 56 percent" *(pause)*
-> "Weather: The weather right now is partly cloudy and 21 degrees..." *(omitted if sunny and clear)*
-> "Calendar: Your next event is Team standup at 10 AM..."
+> "Welcome home, Gilbert." *(pause)*
+> "Battery." *(pause)* "BYD battery is at 42 percent." *(if below 50%)*
+> "Weather." *(pause)* "Currently light rain and 18 degrees..." *(if weather is unfavourable)*
 
 ```mermaid
 flowchart LR
     phone["Android phone (joins home Wi-Fi)"] -- "HTTP /arrive" --> server
     ping["Optional: Wi-Fi ping watcher"] --> server
     server["HomeNotifier (FastAPI on Pi)"] --> byd["BYD vehicle API: battery %"]
-    server --> cal["Google Calendar API: next 3 events"]
     server --> wx["Open-Meteo weather"]
-    server --> llm["Ollama: optional phrasing"]
-    server --> tts["Piper local voice to WAV"]
+    server -- "Only if exception" --> tts["Piper local voice to WAV"]
     tts --> speaker["Google Nest speaker (Cast)"]
 ```
 
-- **Greeting:** royal welcome-home sequence with custom pause timing.
-- **BYD Battery:** live vehicle battery percentage via `pybyd`.
-- **Weather:** [Open-Meteo](https://open-meteo.com/). Free, no API key. Spoken only if not sunny and clear!
-- **Calendar:** Google Calendar API (read-only).
-- **Wording:** a small Qwen model running locally in Ollama writes separate
-  greeting, weather and calendar sections. If Ollama is down you still get a
-  plain template message.
+- **By exception:** stays completely silent if BYD battery is at least 50% and weather is favourable.
+- **Fail fast:** validates required settings and BYD vehicle authentication on startup, and raises immediately on telemetry or weather failures instead of silently skipping sections.
+- **Greeting:** simple welcome-home greeting with generous pauses between headings and sentences.
+- **BYD Battery:** live vehicle battery percentage via `pybyd` (alerts when `< 50%`, configurable via `BYD_LOW_BATTERY_PERCENT`).
+- **Weather:** [Open-Meteo](https://open-meteo.com/). Free, no API key. Spoken only when weather is unfavourable (rain/overcast/fog/storms, rain risk >= 25%, strong wind, or extreme temperatures).
 - **Voice:** [Piper](https://github.com/OHF-Voice/piper1-gpl), a natural-sounding
   neural voice that runs locally (about 100 MB RAM). It adds headings and real
   pauses between sections. The Pi serves the audio file and the speaker plays

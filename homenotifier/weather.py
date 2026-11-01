@@ -58,18 +58,30 @@ class Weather:
     rain_chance: int
 
     @property
-    def is_sunny_and_clear(self) -> bool:
-        """True if skies are clear or mainly clear (WMO 0 or 1) and rain chance is low (< 20%)."""
-        return self.weather_code in (0, 1) and self.rain_chance < 20
+    def is_favourable(self) -> bool:
+        """True when conditions are pleasant: clear-to-partly-cloudy, low rain risk, mild temp and wind."""
+        return (
+            self.weather_code in (0, 1, 2)
+            and self.rain_chance < 25
+            and self.wind_kmh < 35
+            and 10 <= self.temperature <= 34
+        )
+
+    def spoken_parts(self) -> list[str]:
+        where = f" in {settings.location_name}" if settings.location_name else ""
+        parts = [
+            f"Currently {self.description}{where} and {round(self.temperature)} degrees.",
+            (
+                f"Today ranges from {round(self.today_min)} to {round(self.today_max)} degrees, "
+                f"with a {self.rain_chance} percent chance of rain."
+            ),
+        ]
+        if self.wind_kmh >= 30:
+            parts.append(f"Wind is {round(self.wind_kmh)} kilometres per hour.")
+        return parts
 
     def spoken(self) -> str:
-        where = f" in {settings.location_name}" if settings.location_name else ""
-        return (
-            f"The weather right now is {self.description}{where} and {round(self.temperature)} degrees, "
-            f"feeling like {round(self.feels_like)}, with wind at {round(self.wind_kmh)} kilometres per hour. "
-            f"Today ranges from {round(self.today_min)} to {round(self.today_max)} degrees, "
-            f"with a {self.rain_chance} percent chance of rain."
-        )
+        return " ".join(self.spoken_parts())
 
 
 async def get_weather() -> Weather:
@@ -101,5 +113,5 @@ async def get_weather() -> Weather:
         today_min=daily["temperature_2m_min"][0],
         rain_chance=daily["precipitation_probability_max"][0] or 0,
     )
-    log.info("Weather (code=%d, sunny_and_clear=%s): %s", code, weather.is_sunny_and_clear, weather.spoken())
+    log.info("Weather (code=%d, favourable=%s): %s", code, weather.is_favourable, weather.spoken())
     return weather
