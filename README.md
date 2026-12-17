@@ -160,57 +160,24 @@ automatically. To always use gTTS, set `TTS_ENGINE=gtts`.
 
 ---
 
-## 4. Set up Google Calendar API access
+## 4. Set up Google Calendar access (Workspace MCP / `gwscli`)
 
-### 4.1 Create a project and enable the API (needed for both options)
+HomeNotifier fetches Google Calendar events through Google's official **Workspace Calendar MCP server** (`https://calendarmcp.googleapis.com/mcp/v1`) or optionally the official **`gwscli`** CLI — rather than calling legacy Calendar REST APIs directly — in compliance with the Google Workspace AI Tools Addendum. Calendar data is never cached or stored on disk.
+
+### 4.1 Create a project and enable Google Calendar MCP
 
 1. Go to <https://console.cloud.google.com/> and create a project, e.g.
    `HomeNotifier`.
-2. Open **APIs & Services → Library**, search for **Google Calendar API**, and
-   click **Enable**.
+2. Open **APIs & Services → Library**, enable **Google Calendar API** / **Google Calendar MCP** for the project.
 
-Then choose **one** of the two options below.
-
-### 4.2 Option A: Service account (recommended for a headless Pi)
-
-There's no browser login, and the credentials never expire.
-
-1. Open **IAM & Admin → Service Accounts → Create service account**. Give it a
-   name like `homenotifier`. It doesn't need any roles.
-2. Open the service account, go to **Keys → Add key → Create new key → JSON**,
-   and download the file.
-3. Copy the key to the Pi:
-   ```bash
-   scp homenotifier-xxxx.json pi@<pi-ip>:~/HomeNotifier/secrets/service_account.json
-   ssh pi@<pi-ip> chmod 600 ~/HomeNotifier/secrets/service_account.json
-   ```
-4. Share your calendar with the service account:
-   - Open [Google Calendar](https://calendar.google.com) → ⚙ **Settings** →
-     your calendar under *Settings for my calendars* → **Share with specific
-     people or groups** → **Add people**.
-   - Paste the service account's email
-     (`homenotifier@<project>.iam.gserviceaccount.com`).
-   - Choose **See all event details**.
-5. In `.env`:
-   ```ini
-   GOOGLE_SERVICE_ACCOUNT_FILE=/home/pi/HomeNotifier/secrets/service_account.json
-   GOOGLE_CALENDAR_ID=you@gmail.com
-   ```
-   Use your own email address here, **not** `primary`. With a service account,
-   `primary` would be the service account's own (empty) calendar.
-
-> [!NOTE]
-> Google Workspace (work or school) accounts may block sharing with external
-> addresses. If yours does, use Option B.
-
-### 4.3 Option B: OAuth desktop client
+### 4.2 Option A: User-delegated OAuth client (recommended for Workspace MCP)
 
 1. **APIs & Services → OAuth consent screen**:
    - User type: **External**. Fill in the app name and your email.
    - Add the scope `.../auth/calendar.readonly`.
    - Under **Audience / Test users**, add your own Google account.
 2. **APIs & Services → Credentials → Create credentials → OAuth client ID →
-   Desktop app**. Download the JSON and save it as
+   Desktop app**. Enable **"Use this client for an AI-powered agent"** if using Calendar events with an LLM. Download the JSON and save it as
    `secrets/client_secret.json`.
 3. Authorise once. The easiest way is on your laptop:
    ```bash
@@ -232,6 +199,14 @@ There's no browser login, and the credentials never expire.
 > use. When you log in, you'll see a *"Google hasn't verified this app"*
 > screen. Click **Advanced → Go to HomeNotifier**. After that the token keeps
 > working indefinitely.
+
+### 4.3 Option B: Official Workspace CLI (`gwscli`)
+
+If you prefer using Google's official `gwscli` binary on the Pi, authenticate `gwscli` once and set in `.env`:
+
+```ini
+GOOGLE_CALENDAR_TRANSPORT=gwscli
+```
 
 ---
 

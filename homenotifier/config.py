@@ -125,12 +125,25 @@ class Settings:
     quiet_hours: str = field(default_factory=lambda: _str("HN_QUIET_HOURS"))
     timezone: str = field(default_factory=lambda: _str("HN_TIMEZONE"))
 
-    # --- Google Calendar ---
+    # --- Google Calendar (via Google Workspace MCP server or gwscli) ---
     calendar_id: str = field(default_factory=lambda: _str("GOOGLE_CALENDAR_ID", "primary"))
     calendar_event_count: int = field(default_factory=lambda: _int("GOOGLE_CALENDAR_EVENT_COUNT", 3))
-    # Option A: service account JSON key (recommended for a headless Pi)
+    # "mcp" (Google-hosted Calendar MCP server) or "gwscli" (official Workspace CLI)
+    google_calendar_transport: str = field(
+        default_factory=lambda: _str("GOOGLE_CALENDAR_TRANSPORT", "mcp").lower()
+    )
+    google_calendar_mcp_url: str = field(
+        default_factory=lambda: _str(
+            "GOOGLE_CALENDAR_MCP_URL", "https://calendarmcp.googleapis.com/mcp/v1"
+        )
+    )
+    google_calendar_mcp_timeout: int = field(
+        default_factory=lambda: _int("GOOGLE_CALENDAR_MCP_TIMEOUT_SECONDS", 30)
+    )
+    gwscli_bin: str = field(default_factory=lambda: _str("GWSCLI_BIN", "gwscli"))
+    # Optional service account JSON key (for non-agentic/Workspace setups)
     google_service_account_file: str = field(default_factory=lambda: _str("GOOGLE_SERVICE_ACCOUNT_FILE"))
-    # Option B: OAuth desktop client + saved token
+    # Recommended for Workspace MCP: user-delegated OAuth client flagged for AI-powered agent use
     google_oauth_client_file: Path = field(
         default_factory=lambda: _path("GOOGLE_OAUTH_CLIENT_FILE", "secrets/client_secret.json")
     )

@@ -1,5 +1,10 @@
 """One-off Google OAuth authorisation - creates secrets/token.json.
 
+For compliance with the Google Workspace AI Tools Addendum, configure your
+OAuth 2.0 client in Google Cloud Console for an AI-powered agent so it can
+authenticate to Google's Workspace Calendar MCP server
+(https://calendarmcp.googleapis.com/mcp/v1).
+
 Run this on any machine with a web browser (your laptop is easiest), then copy
 secrets/token.json to the Pi. On the Pi itself over SSH, use:
 
