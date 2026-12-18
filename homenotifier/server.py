@@ -64,14 +64,21 @@ async def lifespan(app: FastAPI):
         log.warning("HN_AUTH_TOKEN is not set - endpoints are UNAUTHENTICATED")
     log.info("Audio will be served from %s/audio/", settings.public_base_url)
 
-    if settings.tts_engine == "piper":
+    if settings.tts_engine in {"kokoro", "piper"}:
         # Load the voice in the background so the first announcement isn't delayed
-        # and a missing voice file shows up in the logs straight away.
+        # and a missing model file shows up in the logs straight away.
         async def _preload() -> None:
             try:
-                await asyncio.to_thread(speaker.load_piper)
+                if settings.tts_engine == "kokoro":
+                    await asyncio.to_thread(speaker.load_kokoro)
+                else:
+                    await asyncio.to_thread(speaker.load_piper)
             except Exception as exc:  # noqa: BLE001
-                log.warning("Piper voice not loaded (%s) - will fall back to gTTS", exc)
+                log.warning(
+                    "%s voice not loaded (%s) - will fall back at speak time",
+                    settings.tts_engine.capitalize(),
+                    exc,
+                )
 
         asyncio.create_task(_preload())
 
@@ -126,6 +133,10 @@ async def preview() -> dict:
         "low_battery": b.low_battery,
         "weather_favourable": b.weather_favourable,
         "weather": b.weather_summary,
+        "events": b.events,
+        "calendar": b.calendar_summary,
+        "used_llm": b.used_llm,
+        "calendar_error": b.calendar_error,
     }
 
 

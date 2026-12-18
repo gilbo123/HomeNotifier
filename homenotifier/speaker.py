@@ -1,9 +1,12 @@
 """Text-to-speech and casting to a Google Nest / Home speaker (or any Chromecast).
 
 TTS engines:
-  * piper (default) - local neural voice. ~60 MB model, ~100 MB RAM, renders a
-    30 s briefing in a few seconds on a Pi 5. Supports real pauses between sections.
-  * gtts - Google Translate voice. Needs internet; pauses are approximated.
+  * kokoro (default) - Kokoro-82M via kokoro-onnx (used in OpenVoiceOS). High-quality
+    local neural voices (~90 MB int8 model + ~27 MB voices pack), supports alternating
+    voices and real pauses between sections.
+  * piper - local neural voice (~60 MB model, ~100 MB RAM). Used directly or as a
+    local fallback if Kokoro is unavailable.
+  * gtts - Google Translate voice. Needs internet; final fallback.
 """
 
 from __future__ import annotations
@@ -38,6 +41,193 @@ class Pause:
 Script = list[str | Pause]
 
 
+def _download_file(url: str, target: Path, label: str) -> None:
+    import httpx
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    log.info("Downloading %s: %s", label, url)
+    tmp = target.with_suffix(target.suffix + ".part")
+    try:
+        with httpx.stream("GET", url, follow_redirects=True, timeout=300) as resp:
+            if resp.status_code == 404:
+                raise RuntimeError(f"{label} not found at {url}")
+            resp.raise_for_status()
+            with tmp.open("wb") as f:
+                for chunk in resp.iter_bytes(1 << 16):
+                    f.write(chunk)
+        tmp.rename(target)
+        log.info("Downloaded %s (%.1f MB)", target.name, target.stat().st_size / 1e6)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _write_wav_chunks(
+    rendered: list[bytes | Pause],
+    fmt: tuple[int, int, int],
+    path: Path,
+) -> None:
+    rate, width, channels = fmt
+    frame_size = width * channels
+    bytes_per_ms = rate * frame_size / 1000
+
+    with wave.open(str(path), "wb") as out:
+        out.setframerate(rate)
+        out.setsampwidth(width)
+        out.setnchannels(channels)
+        for chunk in rendered:
+            if isinstance(chunk, Pause):
+                n = int(chunk.ms * bytes_per_ms) // frame_size * frame_size
+                out.writeframes(b"\x00" * n)
+            else:
+                out.writeframes(chunk)
+
+
+# --------------------------------------------------------------------------- #
+# Kokoro-82M (kokoro-onnx)
+# --------------------------------------------------------------------------- #
+_kokoro = None
+_kokoro_lock = threading.Lock()
+_kokoro_voice_lock = threading.Lock()
+_kokoro_voice_idx = 0
+
+KOKORO_RELEASE_BASE_URL = (
+    "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+)
+
+_KOKORO_PREFIX_LANG = {
+    "b": "en-gb",
+    "a": "en-us",
+    "e": "es",
+    "f": "fr-fr",
+    "h": "hi",
+    "i": "it",
+    "j": "ja",
+    "p": "pt-br",
+    "z": "cmn",
+}
+
+
+def kokoro_lang_for_voice(voice: str) -> str:
+    """Return configured KOKORO_LANG or infer accent from voice prefix (e.g. bf_emma -> en-gb)."""
+    if settings.kokoro_lang:
+        return settings.kokoro_lang
+    prefix = voice[:1].lower()
+    return _KOKORO_PREFIX_LANG.get(prefix, "en-gb")
+
+
+def next_kokoro_voice() -> str:
+    """Pick the next voice in KOKORO_VOICES, cycling male/female across announcements."""
+    global _kokoro_voice_idx
+    voices = settings.kokoro_voices or ["bf_emma", "bm_george"]
+    with _kokoro_voice_lock:
+        voice = voices[_kokoro_voice_idx % len(voices)]
+        _kokoro_voice_idx += 1
+        return voice
+
+
+def download_kokoro(
+    model: str | None = None,
+    voices_file: str | None = None,
+    dest_dir: Path | None = None,
+) -> tuple[Path, Path]:
+    """Download Kokoro ONNX model and voices pack from kokoro-onnx GitHub releases."""
+    m = model or settings.kokoro_model
+    v = voices_file or settings.kokoro_voices_file
+    d = dest_dir or settings.kokoro_model_dir
+    d.mkdir(parents=True, exist_ok=True)
+
+    model_path = d / m
+    voices_path = d / v
+    for filename, target, label in (
+        (v, voices_path, "Kokoro voices pack"),
+        (m, model_path, "Kokoro ONNX model"),
+    ):
+        if target.exists() and target.stat().st_size > 0:
+            continue
+        _download_file(f"{KOKORO_RELEASE_BASE_URL}/{filename}", target, label)
+    return model_path, voices_path
+
+
+def ensure_kokoro(
+    model: str | None = None,
+    voices_file: str | None = None,
+    dest_dir: Path | None = None,
+) -> tuple[Path, Path]:
+    """Ensure the Kokoro model and voices pack exist, downloading if necessary."""
+    m = model or settings.kokoro_model
+    v = voices_file or settings.kokoro_voices_file
+    d = dest_dir or settings.kokoro_model_dir
+    model_path = d / m
+    voices_path = d / v
+    if (
+        not model_path.exists()
+        or model_path.stat().st_size == 0
+        or not voices_path.exists()
+        or voices_path.stat().st_size == 0
+    ):
+        log.info("Kokoro model files not found in %s; downloading...", d)
+        return download_kokoro(m, v, d)
+    return model_path, voices_path
+
+
+def load_kokoro():
+    """Load (once) and return the Kokoro ONNX engine, downloading files if missing."""
+    global _kokoro
+    with _kokoro_lock:
+        if _kokoro is None:
+            from kokoro_onnx import Kokoro
+
+            try:
+                import onnxruntime
+
+                onnxruntime.set_default_logger_severity(3)
+            except Exception:  # noqa: BLE001
+                pass
+
+            model_path, voices_path = ensure_kokoro()
+            t0 = time.monotonic()
+            _kokoro = Kokoro(str(model_path), str(voices_path))
+            log.info("Loaded Kokoro model %s in %.1f s", model_path.name, time.monotonic() - t0)
+        return _kokoro
+
+
+def _kokoro_render(text: str, voice: str, lang: str) -> tuple[bytes, int, int, int]:
+    """Render one text segment via Kokoro -> (pcm_frames, sample_rate, sample_width, channels)."""
+    import numpy as np
+
+    engine = load_kokoro()
+    samples, sample_rate = engine.create(
+        text,
+        voice=voice,
+        speed=settings.kokoro_speed,
+        lang=lang,
+    )
+    arr = np.asarray(samples, dtype=np.float32)
+    pcm = (np.clip(arr, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+    return pcm, int(sample_rate), 2, 1
+
+
+def _synthesize_kokoro(script: Script, path: Path) -> str:
+    voice = next_kokoro_voice()
+    lang = kokoro_lang_for_voice(voice)
+    rendered: list[bytes | Pause] = []
+    fmt: tuple[int, int, int] | None = None
+
+    for item in script:
+        if isinstance(item, Pause):
+            rendered.append(item)
+        elif item.strip():
+            pcm, rate, width, channels = _kokoro_render(item, voice=voice, lang=lang)
+            fmt = fmt or (rate, width, channels)
+            rendered.append(pcm)
+
+    if fmt is None:
+        raise RuntimeError("Nothing to say")
+    _write_wav_chunks(rendered, fmt, path)
+    return voice
+
+
 # --------------------------------------------------------------------------- #
 # Piper
 # --------------------------------------------------------------------------- #
@@ -64,8 +254,6 @@ def voice_url(voice: str, suffix: str) -> str:
 
 def download_voice(voice: str, dest_dir: Path) -> Path:
     """Download a Piper voice (.onnx + .onnx.json) from Hugging Face."""
-    import httpx
-
     dest_dir.mkdir(parents=True, exist_ok=True)
     onnx_file = dest_dir / f"{voice}.onnx"
     json_file = dest_dir / f"{voice}.onnx.json"
@@ -74,20 +262,12 @@ def download_voice(voice: str, dest_dir: Path) -> Path:
         if target.exists() and target.stat().st_size > 0:
             continue
         url = voice_url(voice, suffix)
-        log.info("Downloading Piper voice file: %s", url)
-        tmp = target.with_suffix(target.suffix + ".part")
-        with httpx.stream("GET", url, follow_redirects=True, timeout=120) as resp:
-            if resp.status_code == 404:
-                raise RuntimeError(
-                    f"Piper voice {voice!r} not found at {url}. "
-                    "Check the voice name at https://rhasspy.github.io/piper-samples/"
-                )
-            resp.raise_for_status()
-            with tmp.open("wb") as f:
-                for chunk in resp.iter_bytes(1 << 16):
-                    f.write(chunk)
-        tmp.rename(target)
-        log.info("Downloaded %s (%.1f MB)", target.name, target.stat().st_size / 1e6)
+        try:
+            _download_file(url, target, f"Piper voice {voice!r}")
+        except RuntimeError as exc:
+            raise RuntimeError(
+                f"{exc}. Check the voice name at https://rhasspy.github.io/piper-samples/"
+            ) from exc
     return onnx_file
 
 
@@ -108,7 +288,7 @@ def load_piper():
     global _piper_voice
     with _piper_lock:
         if _piper_voice is None:
-            from piper import PiperVoice  # imported lazily so gTTS-only setups don't need it
+            from piper import PiperVoice  # imported lazily so non-Piper setups don't need it
 
             try:  # hide harmless onnxruntime warnings (e.g. telemetry ID can't be saved
                 import onnxruntime  # under systemd's read-only home); errors still show
@@ -156,19 +336,7 @@ def _synthesize_piper(script: Script, path: Path) -> None:
 
     if fmt is None:
         raise RuntimeError("Nothing to say")
-    rate, width, channels = fmt
-    bytes_per_ms = rate * width * channels / 1000
-
-    with wave.open(str(path), "wb") as out:
-        out.setframerate(rate)
-        out.setsampwidth(width)
-        out.setnchannels(channels)
-        for chunk in rendered:
-            if isinstance(chunk, Pause):
-                n = int(chunk.ms * bytes_per_ms) // (width * channels) * (width * channels)
-                out.writeframes(b"\x00" * n)
-            else:
-                out.writeframes(chunk)
+    _write_wav_chunks(rendered, fmt, path)
 
 
 # --------------------------------------------------------------------------- #
@@ -198,8 +366,28 @@ def synthesize(script: Script | str) -> Path:
         script = [script]
     script = [Pause(settings.tts_leading_silence_ms), *script, Pause(500)]
     stem = f"{int(time.time())}-{uuid.uuid4().hex[:8]}"
+    engine = settings.tts_engine
 
-    if settings.tts_engine == "piper":
+    if engine == "kokoro":
+        path = settings.audio_dir / f"{stem}.wav"
+        try:
+            t0 = time.monotonic()
+            voice = _synthesize_kokoro(script, path)
+            log.info(
+                "Kokoro (%s, speed=%.2f) rendered %s in %.1f s",
+                voice,
+                settings.kokoro_speed,
+                path.name,
+                time.monotonic() - t0,
+            )
+            _prune_cache()
+            return path
+        except Exception as exc:  # noqa: BLE001 - fall back rather than stay silent
+            path.unlink(missing_ok=True)
+            log.warning("Kokoro TTS failed (%s); falling back to Piper", exc)
+            engine = "piper"
+
+    if engine == "piper":
         path = settings.audio_dir / f"{stem}.wav"
         try:
             t0 = time.monotonic()

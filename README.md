@@ -1,13 +1,14 @@
 # HomeNotifier
 
 A small server for a Raspberry Pi 5 that notices when you get home and has your
-Google Nest / Home speaker notify you **by exception only** — speaking if your
-BYD battery is below 50% or the weather is unfavourable, and staying silent
-otherwise:
+Google Nest / Home speaker announce your **next 3 calendar events** (plus your
+BYD battery or weather **by exception only** — speaking only if battery is below
+50%, weather is unfavourable, or you have upcoming calendar events):
 
 > "Welcome home, Gilbert." *(pause)*
 > "Battery." *(pause)* "BYD battery is at 42 percent." *(if below 50%)*
 > "Weather." *(pause)* "Currently light rain and 18 degrees..." *(if weather is unfavourable)*
+> "Calendar." *(pause)* "Electrician at 12 PM, Concert tomorrow at 3 PM." *(next 3 events)*
 
 ```mermaid
 flowchart LR
@@ -15,19 +16,17 @@ flowchart LR
     ping["Optional: Wi-Fi ping watcher"] --> server
     server["HomeNotifier (FastAPI on Pi)"] --> byd["BYD vehicle API: battery %"]
     server --> wx["Open-Meteo weather"]
-    server -- "Only if exception" --> tts["Piper local voice to WAV"]
+    server --> cal["Google Calendar MCP: next 3 events"]
+    cal --> llm["Ollama (concise calendar phrasing)"]
+    server -- "If events or exception" --> tts["Kokoro-82M local voice to WAV"]
     tts --> speaker["Google Nest speaker (Cast)"]
 ```
 
-- **By exception:** stays completely silent if BYD battery is at least 50% and weather is favourable.
-- **Fail fast:** validates required settings and BYD vehicle authentication on startup, and raises immediately on telemetry or weather failures instead of silently skipping sections.
-- **Greeting:** simple welcome-home greeting with generous pauses between headings and sentences.
+- **Smart trigger:** stays completely silent if your calendar is clear, BYD battery is at least 50%, and weather is favourable.
+- **Calendar:** next 3 upcoming events via Google's official Workspace Calendar MCP server (or `gwscli`), concisely polished by Ollama (with a clean template fallback).
 - **BYD Battery:** live vehicle battery percentage via `pybyd` (alerts when `< 50%`, configurable via `BYD_LOW_BATTERY_PERCENT`).
 - **Weather:** [Open-Meteo](https://open-meteo.com/). Free, no API key. Spoken only when weather is unfavourable (rain/overcast/fog/storms, rain risk >= 25%, strong wind, or extreme temperatures).
-- **Voice:** [Piper](https://github.com/OHF-Voice/piper1-gpl), a natural-sounding
-  neural voice that runs locally (about 100 MB RAM). It adds headings and real
-  pauses between sections. The Pi serves the audio file and the speaker plays
-  it over Google Cast. gTTS is available as a fallback.
+- **Voice:** [Kokoro-82M](https://github.com/thewh1teagle/kokoro-onnx) (`kokoro-onnx`, used in the OpenVoiceOS ecosystem), a natural-sounding local neural TTS (~90 MB INT8 model). Alternates British female/male voices (`bf_emma`, `bm_george`) across arrivals with real pauses between sections. Falls back automatically to Piper and then gTTS if unavailable.
 - **Triggers:** your phone calls `/arrive` when it connects to the home Wi-Fi.
   There's also an optional built-in watcher that pings your phone, so you
   don't need an app at all.
@@ -128,35 +127,28 @@ Memory tips:
   rest of the time.
 - Ollama only listens on `127.0.0.1:11434` by default. Leave it that way.
 
-### 3.1 Download a voice (Piper)
+### 3.1 Download voice models (Kokoro-82M / Piper)
 
 ```bash
-.venv/bin/python scripts/download_voice.py          # downloads PIPER_VOICE (default en_GB-jenny_dioco-medium)
+.venv/bin/python scripts/download_voice.py          # downloads Kokoro INT8 model + voices pack (~117 MB total)
 ```
 
-You can listen to every voice at <https://rhasspy.github.io/piper-samples/>.
-Piper has no Australian voice, so British ones are the closest. Some good
-English options:
+Kokoro-82M (`kokoro-onnx`) does not include a native Australian accent, so HomeNotifier defaults to alternating British female and male voices (`KOKORO_VOICES=bf_emma,bm_george`) at a slightly brisker speaking speed (`KOKORO_SPEED=1.12`).
 
-| Voice | Sounds like |
+British English Kokoro voices you can mix into `KOKORO_VOICES`:
+
+| Voice | Style |
 |---|---|
-| `en_GB-jenny_dioco-medium` (default) | Warm female, southern English |
-| `en_GB-cori-high` | Clear female, higher quality, a little slower to render |
-| `en_GB-alan-medium` | Male, British |
-| `en_GB-northern_english_male-medium` | Male, northern English |
-| `en_US-lessac-medium` | Neutral US female, very clear |
-| `en_US-ryan-high` | US male |
+| `bf_emma` (default female) | Warm British female |
+| `bm_george` (default male) | Clear British male |
+| `bf_isabella` | Soft British female |
+| `bm_daniel` | Natural British male |
+| `bf_alice`, `bf_lily` | Additional British female options |
+| `bm_fable`, `bm_lewis` | Additional British male options |
 
-To switch voices, run `scripts/download_voice.py <name>`, set
-`PIPER_VOICE=<name>` in `.env`, and restart the server. "Medium" voices are
-about 60 MB and render a 30-second briefing in roughly 2–4 s on a Pi 5.
-`PIPER_LENGTH_SCALE=1.1` slows the speech down slightly.
+To fine-tune pacing, adjust `KOKORO_SPEED` (e.g. `1.12` for slightly faster, `1.0` normal), `TTS_HEADING_PAUSE_MS`, and `TTS_SECTION_PAUSE_MS`.
 
-To fine-tune the pauses, change `TTS_SECTION_PAUSE_MS` (between sections) and
-`TTS_HEADING_PAUSE_MS` (after "Weather." / "Calendar.").
-
-If the voice file is missing or Piper fails, the server falls back to gTTS
-automatically. To always use gTTS, set `TTS_ENGINE=gtts`.
+If Kokoro fails or isn't installed, HomeNotifier falls back to **Piper** (`PIPER_VOICE`) and then **gTTS** automatically. To pre-download a Piper voice, run `.venv/bin/python scripts/download_voice.py en_GB-alan-medium`.
 
 ---
 

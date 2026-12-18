@@ -89,6 +89,14 @@ def _bool(name: str, default: bool = False) -> bool:
     return value in {"1", "true", "yes", "on"}
 
 
+def _list(name: str, default: list[str]) -> list[str]:
+    raw = _str(name)
+    if not raw:
+        return list(default)
+    items = [item.strip() for item in raw.split(",") if item.strip()]
+    return items or list(default)
+
+
 def _path(name: str, default: str) -> Path:
     p = Path(_str(name, default)).expanduser()
     return p if p.is_absolute() else PROJECT_ROOT / p
@@ -167,22 +175,35 @@ class Settings:
     speaker_name: str = field(default_factory=lambda: _str("SPEAKER_NAME"))
     speaker_ip: str = field(default_factory=lambda: _str("SPEAKER_IP"))
     speaker_volume: float | None = field(default_factory=lambda: _float("SPEAKER_VOLUME", None))
-    # "piper" (local neural voice, recommended) or "gtts" (Google Translate voice, needs internet)
-    tts_engine: str = field(default_factory=lambda: _str("TTS_ENGINE", "piper").lower())
+    # "kokoro" (local Kokoro-82M neural voice, recommended), "piper" (local), or "gtts" (internet)
+    tts_engine: str = field(default_factory=lambda: _str("TTS_ENGINE", "kokoro").lower())
     tts_lang: str = field(default_factory=lambda: _str("TTS_LANG", "en"))
     tts_tld: str = field(default_factory=lambda: _str("TTS_TLD", "com.au"))
     # Silence (ms): at the start (Nest speakers clip the first moment of audio),
     # after a section heading like "Weather.", and between sections.
     tts_leading_silence_ms: int = field(default_factory=lambda: _int("TTS_LEADING_SILENCE_MS", 600))
-    tts_heading_pause_ms: int = field(default_factory=lambda: _int("TTS_HEADING_PAUSE_MS", 450))
-    tts_section_pause_ms: int = field(default_factory=lambda: _int("TTS_SECTION_PAUSE_MS", 900))
+    tts_heading_pause_ms: int = field(default_factory=lambda: _int("TTS_HEADING_PAUSE_MS", 300))
+    tts_section_pause_ms: int = field(default_factory=lambda: _int("TTS_SECTION_PAUSE_MS", 600))
+
+    # --- Kokoro-82M TTS (kokoro-onnx, used in OpenVoiceOS) ---
+    # Comma-separated list of voices to alternate between announcements.
+    # Kokoro has no native Australian voice; British female/male alternate by default.
+    kokoro_voices: list[str] = field(
+        default_factory=lambda: _list("KOKORO_VOICES", ["bf_emma", "bm_george"])
+    )
+    # Blank = infer from voice prefix (bf_/bm_ -> en-gb, af_/am_ -> en-us)
+    kokoro_lang: str = field(default_factory=lambda: _str("KOKORO_LANG"))
+    # >1.0 = faster speech, <1.0 = slower
+    kokoro_speed: float = field(default_factory=lambda: _float("KOKORO_SPEED", 1.12) or 1.12)
+    kokoro_model: str = field(default_factory=lambda: _str("KOKORO_MODEL", "kokoro-v1.0.int8.onnx"))
+    kokoro_voices_file: str = field(default_factory=lambda: _str("KOKORO_VOICES_FILE", "voices-v1.0.bin"))
+    kokoro_model_dir: Path = field(default_factory=lambda: _path("KOKORO_MODEL_DIR", "voices/kokoro"))
 
     # --- Piper TTS ---
     piper_voice: str = field(default_factory=lambda: _str("PIPER_VOICE", "en_US-bryce-medium"))
-    
     piper_voice_dir: Path = field(default_factory=lambda: _path("PIPER_VOICE_DIR", "voices"))
     # >1.0 = slower speech, <1.0 = faster
-    piper_length_scale: float = field(default_factory=lambda: _float("PIPER_LENGTH_SCALE", 1.0))
+    piper_length_scale: float = field(default_factory=lambda: _float("PIPER_LENGTH_SCALE", 0.9) or 0.9)
 
     # --- Optional Wi-Fi presence detection (no phone app needed) ---
     presence_phone_ip: str = field(default_factory=lambda: _str("PRESENCE_PHONE_IP"))

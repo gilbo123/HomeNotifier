@@ -49,6 +49,17 @@ class CalendarEvent:
             text += f" at {self.location.split(',')[0]}"
         return text
 
+    def spoken_short(self, today: date) -> str:
+        """Concise phrasing like 'Electrician at 12 PM' or 'Concert tomorrow at 3 PM'."""
+        if self.all_day:
+            when = spoken_day(self.start, today)
+            return f"{self.summary} {when}"
+        when = spoken_day(self.start.date(), today)
+        t = spoken_time(self.start)
+        if when == "today":
+            return f"{self.summary} at {t}"
+        return f"{self.summary} {when} at {t}"
+
 
 def _access_token() -> str:
     """Return a valid OAuth 2.0 Bearer access token for Google Workspace MCP."""
@@ -188,13 +199,13 @@ def _parse_events(items: list[dict[str, Any]]) -> list[CalendarEvent]:
 def _fetch_via_mcp(count: int) -> list[CalendarEvent]:
     token = _access_token()
     arguments: dict[str, Any] = {
-        "timeMin": now().isoformat(),
-        "maxResults": count,
-        "singleEvents": True,
+        "pageSize": count,
         "orderBy": "startTime",
     }
-    if settings.calendar_id:
+    if settings.calendar_id and settings.calendar_id != "primary":
         arguments["calendarId"] = settings.calendar_id
+    if settings.timezone:
+        arguments["timeZone"] = settings.timezone
 
     rpc_body = {
         "jsonrpc": "2.0",

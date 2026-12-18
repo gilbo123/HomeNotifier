@@ -35,6 +35,21 @@ RESPONSE_SCHEMA = {
     "required": list(SECTIONS),
 }
 
+CALENDAR_SYSTEM_PROMPT = """You format upcoming calendar events for a brief spoken smart-speaker announcement.
+Reply with JSON: {"calendar": "<text>"}.
+Rules:
+- Keep it very short and simple, e.g. "Electrician at 12 PM, Concert at 3 PM." or "Electrician at 12 PM, Concert tomorrow at 3 PM."
+- Clean up noisy titles (prefixes like "FW:", extra notes or codes) while keeping the event recognisable.
+- Omit "today" when the event is today; include the day (e.g. "tomorrow" or "Monday") for later days.
+- Use ONLY the events provided, in order. Never invent events, times, or places.
+- Plain spoken English: no intro filler like "Your next events are", no lists, markdown, or emojis."""
+
+CALENDAR_RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {"calendar": {"type": "string"}},
+    "required": ["calendar"],
+}
+
 
 def build_prompt(name: str, time_of_day: str, weather: str, events: list[str] | None) -> str:
     if events is None:
@@ -86,6 +101,43 @@ async def generate_sections(prompt: str) -> dict[str, str]:
     sections = {name: _clean(str(data.get(name, ""))) for name in SECTIONS}
     log.info("LLM sections: %s", sections)
     return sections
+
+
+async def format_calendar(events: list[str]) -> str:
+    """Polish a list of upcoming calendar events into a concise spoken summary."""
+    if not events:
+        return ""
+
+    prompt = "Upcoming calendar events:\n" + "\n".join(f"- {e}" for e in events)
+    payload: dict = {
+        "model": settings.ollama_model,
+        "system": CALENDAR_SYSTEM_PROMPT,
+        "prompt": prompt,
+        "stream": False,
+        "format": CALENDAR_RESPONSE_SCHEMA,
+        "keep_alive": settings.ollama_keep_alive,
+        "options": {"temperature": 0.2, "num_predict": 120},
+    }
+    if settings.ollama_think:
+        payload["think"] = settings.ollama_think.lower() in {"1", "true", "yes", "on"}
+
+    async with httpx.AsyncClient(timeout=settings.ollama_timeout) as client:
+        resp = await client.post(f"{settings.ollama_url}/api/generate", json=payload)
+        if resp.status_code == 404:
+            raise RuntimeError(
+                f"Ollama model {settings.ollama_model!r} not found - run: ollama pull {settings.ollama_model}"
+            )
+        resp.raise_for_status()
+        raw = resp.json().get("response", "")
+
+    try:
+        data = json.loads(_clean_json(raw))
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Ollama returned invalid JSON: {raw[:200]!r}") from exc
+
+    text = _clean(str(data.get("calendar", "")))
+    log.info("LLM calendar: %s", text)
+    return text
 
 
 def _clean_json(raw: str) -> str:
